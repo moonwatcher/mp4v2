@@ -197,6 +197,7 @@ bool MP4File::Modify( const char*           fileName,
             // get rid of any trailing free or skips
             if (strequal(type, "free") || strequal(type, "skip")) {
                 m_pRootAtom->DeleteChildAtom(pAtom);
+                delete pAtom;
                 continue;
             }
 
@@ -495,7 +496,8 @@ void MP4File::GenerateTracks()
 
             MP4Track* pTrack = NULL;
             try {
-                if (strequal(pTypeProperty->GetValue(), MP4_HINT_TRACK_TYPE)) {
+                const char* handlerType = pTypeProperty->GetValue();
+                if (handlerType && strequal(handlerType, MP4_HINT_TRACK_TYPE)) {
                     pTrack = new MP4RtpHintTrack(*this, *pTrakAtom);
                 } else {
                     pTrack = new MP4Track(*this, *pTrakAtom);
@@ -576,9 +578,10 @@ void MP4File::FinishWrite(uint32_t options)
 
     // remove empty moov.udta.name
     if( MP4Atom* name = FindAtom( "moov.udta.name" ) ) {
-        unsigned char *val = NULL;
+        uint8_t *val = NULL;
         uint32_t valSize = 0;
-        GetBytesProperty("moov.udta.name.value", (uint8_t**)&val, &valSize);
+        GetBytesProperty("moov.udta.name.value", &val, &valSize);
+        MP4Free(val);
         if( valSize == 0 ) {
             name->GetParentAtom()->DeleteChildAtom( name );
             delete name;
@@ -758,6 +761,7 @@ MP4Atom* MP4File::AddChildAtom(
     MP4Atom* pParentAtom,
     const char* childName)
 {
+    ASSERT(pParentAtom);
     return InsertChildAtom(pParentAtom, childName,
                            pParentAtom->GetNumberOfChildAtoms());
 }
@@ -2372,6 +2376,8 @@ void MP4File::AddH264SequenceParameterSet (MP4TrackId trackId,
 
     // get 4cc media format - can be avc1 or encv for ismacrypted track
     format = GetTrackMediaDataName(trackId, 0);
+    if (format == NULL)
+        return;
 
     if (!strcasecmp(format, "avc1"))
         avcCAtom = FindAtom(MakeTrackName(trackId, "mdia.minf.stbl.stsd.avc1.avcC"));
@@ -2385,8 +2391,9 @@ void MP4File::AddH264SequenceParameterSet (MP4TrackId trackId,
     MP4BitfieldProperty *pCount;
     MP4Integer16Property *pLength;
     MP4BytesProperty *pUnit;
-    if ((avcCAtom->FindProperty("avcC.numOfSequenceParameterSets",
-                                (MP4Property **)&pCount) == false) ||
+    if (avcCAtom == NULL ||
+            (avcCAtom->FindProperty("avcC.numOfSequenceParameterSets",
+                                    (MP4Property **)&pCount) == false) ||
             (avcCAtom->FindProperty("avcC.sequenceEntries.sequenceParameterSetLength",
                                     (MP4Property **)&pLength) == false) ||
             (avcCAtom->FindProperty("avcC.sequenceEntries.sequenceParameterSetNALUnit",
@@ -2428,8 +2435,9 @@ void MP4File::AddH264PictureParameterSet (MP4TrackId trackId,
     MP4Integer8Property *pCount;
     MP4Integer16Property *pLength;
     MP4BytesProperty *pUnit;
-    if ((avcCAtom->FindProperty("avcC.numOfPictureParameterSets",
-                                (MP4Property **)&pCount) == false) ||
+    if (avcCAtom == NULL ||
+            (avcCAtom->FindProperty("avcC.numOfPictureParameterSets",
+                                    (MP4Property **)&pCount) == false) ||
             (avcCAtom->FindProperty("avcC.pictureEntries.pictureParameterSetLength",
                                     (MP4Property **)&pLength) == false) ||
             (avcCAtom->FindProperty("avcC.pictureEntries.pictureParameterSetNALUnit",
@@ -3185,6 +3193,7 @@ MP4ChapterType MP4File::DeleteChapters(MP4ChapterType chapterType, MP4TrackId ch
         {
             MP4Atom * pParent = pChpl->GetParentAtom();
             pParent->DeleteChildAtom(pChpl);
+            delete pChpl;
             deletedType = MP4ChapterTypeNero;
         }
     }
@@ -3210,9 +3219,11 @@ MP4ChapterType MP4File::DeleteChapters(MP4ChapterType chapterType, MP4TrackId ch
                 if( pTref )
                 {
                     pTref->DeleteChildAtom( pChap );
+                    delete pChap;
 
                     MP4Atom* pParent = pTref->GetParentAtom();
                     pParent->DeleteChildAtom( pTref );
+                    delete pTref;
                 }
             }
 
@@ -3254,7 +3265,7 @@ MP4ChapterType MP4File::GetChapters(MP4Chapter_t ** chapterList, uint32_t * chap
             if (0 < counter)
             {
                 uint32_t timescale = pChapterTrack->GetTimeScale();
-                MP4Chapter_t * chapters = (MP4Chapter_t*)MP4Malloc(sizeof(MP4Chapter_t) * counter);
+                UniqueArray<MP4Chapter_t> chapters(counter);
 
                 // process all chapter sample
                 for (uint32_t i = 0; i < counter; ++i)
@@ -3266,12 +3277,21 @@ MP4ChapterType MP4File::GetChapters(MP4Chapter_t ** chapterList, uint32_t * chap
                     // get the starttime and duration
                     pChapterTrack->GetSampleTimes(sampleId, &startTime, &duration);
 
+                    // leave title empty if the sample is malformed
+                    chapters[i].title[0] = 0;
+                    chapters[i].titleLength = 0;
+
                     // we know that sample+2 contains the title (sample[0] and sample[1] is the length)
-                    const char * title = (const char *)&(sample[2]);
-                    int titleLen = min((uint32_t)((sample[0] << 8) | sample[1]), (uint32_t)MP4V2_CHAPTER_TITLE_MAX);
-                    memcpy(chapters[i].title, title, titleLen);
-                    chapters[i].titleLength = titleLen;
-                    chapters[i].title[titleLen] = 0;
+                    if (sampleSize >= 2)
+                    {
+                        uint32_t titleLen = min((uint32_t)((sample[0] << 8) | sample[1]), (uint32_t)MP4V2_CHAPTER_TITLE_MAX);
+                        if (sampleSize >= 2 + titleLen)
+                        {
+                            memcpy(chapters[i].title, sample + 2, titleLen);
+                            chapters[i].titleLength = titleLen;
+                            chapters[i].title[titleLen] = 0;
+                        }
+                    }
 
                     // write the duration (in milliseconds)
                     chapters[i].duration = MP4ConvertTime(duration, timescale, MP4_MILLISECONDS_TIME_SCALE);
@@ -3281,7 +3301,7 @@ MP4ChapterType MP4File::GetChapters(MP4Chapter_t ** chapterList, uint32_t * chap
                     sample = 0;
                 }
 
-                *chapterList = chapters;
+                *chapterList = chapters.release();
                 *chapterCount = counter;
 
                 // we got chapters so we are done
@@ -3340,7 +3360,7 @@ MP4ChapterType MP4File::GetChapters(MP4Chapter_t ** chapterList, uint32_t * chap
             return MP4ChapterTypeNone;
         }
 
-        MP4Chapter_t * chapters = (MP4Chapter_t*)MP4Malloc(sizeof(MP4Chapter_t) * counter);
+        UniqueArray<MP4Chapter_t> chapters(counter);
 
         // get the name of the first chapter
         name = pName->GetValue();
@@ -3377,7 +3397,7 @@ MP4ChapterType MP4File::GetChapters(MP4Chapter_t ** chapterList, uint32_t * chap
             chapters[i].duration = duration;
         }
 
-        *chapterList = chapters;
+        *chapterList = chapters.release();
         *chapterCount = counter;
 
         return MP4ChapterTypeNero;
@@ -3951,7 +3971,7 @@ bool MP4File::SetTrackExtendedLanguage(MP4TrackId trackId, const char* code)
 
 bool MP4File::GetTrackName( MP4TrackId trackId, char** name )
 {
-    unsigned char *val = NULL;
+    uint8_t *val = NULL;
     uint32_t valSize = 0;
     MP4Atom *pMetaAtom;
 
@@ -3959,7 +3979,7 @@ bool MP4File::GetTrackName( MP4TrackId trackId, char** name )
 
     if (pMetaAtom)
     {
-        GetBytesProperty(MakeTrackName(trackId,"udta.name.value"), (uint8_t**)&val, &valSize);
+        GetBytesProperty(MakeTrackName(trackId,"udta.name.value"), &val, &valSize);
     }
     if (valSize > 0)
     {
@@ -4465,6 +4485,8 @@ void MP4File::GetTrackH264SeqPictHeaders (MP4TrackId trackId,
 
     // get 4cc media format - can be avc1 or encv for ismacrypted track
     format = GetTrackMediaDataName (trackId, 0);
+    if (format == NULL)
+        return;
 
     if (!strcasecmp(format, "avc1"))
         avcCAtom = FindAtom(MakeTrackName(trackId, "mdia.minf.stbl.stsd.avc1.avcC"));
@@ -4478,8 +4500,9 @@ void MP4File::GetTrackH264SeqPictHeaders (MP4TrackId trackId,
     MP4IntegerProperty *pSeqLen, *pPictCount, *pPictLen;
     MP4BytesProperty *pSeqVal, *pPictVal;
 
-    if ((avcCAtom->FindProperty("avcC.numOfSequenceParameterSets",
-                                (MP4Property **)&pSeqCount) == false) ||
+    if (avcCAtom == NULL ||
+            (avcCAtom->FindProperty("avcC.numOfSequenceParameterSets",
+                                    (MP4Property **)&pSeqCount) == false) ||
             (avcCAtom->FindProperty("avcC.sequenceEntries.sequenceParameterSetLength",
                                     (MP4Property **)&pSeqLen) == false) ||
             (avcCAtom->FindProperty("avcC.sequenceEntries.sequenceParameterSetNALUnit",
@@ -5084,24 +5107,30 @@ void MP4File::CopySample(
     if( dstSampleDuration != MP4_INVALID_DURATION )
         sampleDuration = dstSampleDuration;
 
-    if( hasDependencyFlags ) {
-        dstFile->WriteSampleDependency(
-            dstTrackId,
-            pBytes,
-            numBytes,
-            sampleDuration,
-            renderingOffset,
-            isSyncSample,
-            dependencyFlags );
+    try {
+        if( hasDependencyFlags ) {
+            dstFile->WriteSampleDependency(
+                dstTrackId,
+                pBytes,
+                numBytes,
+                sampleDuration,
+                renderingOffset,
+                isSyncSample,
+                dependencyFlags );
+        }
+        else {
+            dstFile->WriteSample(
+                dstTrackId,
+                pBytes,
+                numBytes,
+                sampleDuration,
+                renderingOffset,
+                isSyncSample );
+        }
     }
-    else {
-        dstFile->WriteSample(
-            dstTrackId,
-            pBytes,
-            numBytes,
-            sampleDuration,
-            renderingOffset,
-            isSyncSample );
+    catch( Exception* ) {
+        MP4Free( pBytes );
+        throw;
     }
 
     free( pBytes );
@@ -5161,24 +5190,31 @@ void MP4File::EncAndCopySample(
         log.errorf("%s(%s,%s) Can't encrypt the sample and add its header %u", 
                    __FUNCTION__, srcFile->GetFilename().c_str(), dstFile->GetFilename().c_str(), srcSampleId );
 
-    if( hasDependencyFlags ) {
-        dstFile->WriteSampleDependency(
-            dstTrackId,
-            pBytes,
-            numBytes,
-            sampleDuration,
-            renderingOffset,
-            isSyncSample,
-            dependencyFlags );
+    try {
+        if( hasDependencyFlags ) {
+            dstFile->WriteSampleDependency(
+                dstTrackId,
+                encSampleData,
+                encSampleLength,
+                sampleDuration,
+                renderingOffset,
+                isSyncSample,
+                dependencyFlags );
+        }
+        else {
+            dstFile->WriteSample(
+                dstTrackId,
+                encSampleData,
+                encSampleLength,
+                sampleDuration,
+                renderingOffset,
+                isSyncSample );
+        }
     }
-    else {
-        dstFile->WriteSample(
-            dstTrackId,
-            encSampleData,
-            encSampleLength,
-            sampleDuration,
-            renderingOffset,
-            isSyncSample );
+    catch( Exception* ) {
+        MP4Free( pBytes );
+        MP4Free( encSampleData );
+        throw;
     }
 
     free( pBytes );
