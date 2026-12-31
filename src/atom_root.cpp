@@ -120,6 +120,15 @@ void MP4RootAtom::BeginOptimalWrite()
     WriteAtomType("moov", OnlyOne);
     WriteAtomType("udta", Many);
 
+    uint64_t media = 0;
+    for (uint32_t i = 0; i < m_pChildAtoms.Size(); i++)
+        if (strequal("mdat", m_pChildAtoms[i]->GetType()))
+            media += m_pChildAtoms[i]->GetSize();
+    MP4Atom* pRoom = MP4Atom::CreateAtom(m_File, NULL, "free");
+    pRoom->SetSize(min(max(media / 1000, (uint64_t)4096), (uint64_t)1 << 20));
+    pRoom->Write();
+    delete pRoom;
+
     m_pChildAtoms[GetLastMdatIndex()]->BeginWrite(m_File.Use64Bits("mdat"));
 }
 
