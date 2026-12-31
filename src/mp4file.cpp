@@ -4022,7 +4022,7 @@ bool MP4File::SetTrackName( MP4TrackId trackId, const char* name )
     char atomstring[40];
     MP4Atom *pMetaAtom;
     MP4BytesProperty *pMetadataProperty = NULL;
-    MP4Integer32Property *pIntegerProperty = NULL;
+    MP4Integer16Property *pIntegerProperty = NULL;
 
     // If the name is empty, remove it
     if (strlen(name) == 0)
