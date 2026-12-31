@@ -88,7 +88,11 @@ void MP4ColrAtom::Read()
     ReadProperties(0);
 
     /* need to create the properties based on the colour type */
-    const string type = ((MP4StringProperty*)m_pProperties[0])->GetValue();
+    string type = ((MP4StringProperty*)m_pProperties[0])->GetValue();
+    if (type == type_nclx && GetSize() < 11) {
+        type = type_nclc;
+        ((MP4StringProperty*)m_pProperties[0])->SetValue(type.c_str());
+    }
     AddProperties(type);
 
     if (type == type_nclc) {
